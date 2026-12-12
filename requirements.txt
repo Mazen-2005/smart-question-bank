@@ -2,7 +2,7 @@ google-genai
 sentence-transformers
 spacy
 scikit-learn
-pulp
+pulp>=2.7,<4.0
 pandas
 openpyxl
 pydantic>=2.0
