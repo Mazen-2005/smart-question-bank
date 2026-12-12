@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "smart-question-bank"
+version = "0.1.0"
+description = "Smart Question Bank Analysis Application using Hybrid AI and ILP Optimization"
+readme = "docs/SRS_AND_PLAN.md"
+requires-python = ">=3.10"
+dependencies = [
+    "google-genai",
+    "sentence-transformers",
+    "spacy",
+    "scikit-learn",
+    "pulp",
+    "pandas",
+    "openpyxl",
+    "pydantic>=2.0",
+    "sqlalchemy>=2.0",
+    "python-dotenv",
+    "streamlit",
+    "plotly",
+    "python-docx",
+    "fpdf2",
+    "pytest",
+    "numpy",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*", "config*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
