@@ -31,3 +31,6 @@ DATABASE_URL: str = os.getenv(
 EMBEDDINGS_CACHE_PATH: str = os.getenv(
     "EMBEDDINGS_CACHE_PATH", "models/embeddings_cache.npz"
 )
+LOCAL_CLASSIFIER_PATH: str = os.getenv(
+    "LOCAL_CLASSIFIER_PATH", "models/difficulty_classifier.joblib"
+)
