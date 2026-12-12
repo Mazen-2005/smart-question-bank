@@ -30,6 +30,21 @@ DIFFICULTY_TIEBREAK_ORDER = [
 ]
 
 
+def question_to_dict(question: Question) -> Dict[str, Any]:
+    """Convert a Question ORM instance to a plain dict safe for Streamlit session_state."""
+    return {
+        "id": int(question.id),
+        "question_text": question.question_text,
+        "question_type": question.question_type or "",
+        "answer_key": question.answer_key or "",
+        "topic": question.topic or "Unclassified",
+        "difficulty": question.difficulty or "Unclassified",
+        "bloom_level": question.bloom_level or "",
+        "usage_count": int(question.usage_count),
+        "is_verified": bool(question.is_verified),
+    }
+
+
 @dataclass
 class ExamGenerationResult:
     """Structured result returned by `SmartExamGenerator.generate_exam()`."""

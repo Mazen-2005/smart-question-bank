@@ -165,14 +165,37 @@ def test_llm_classify_batch_retries_and_graceful_failure() -> None:
     # Persistent outage should return [] instead of crashing when raise_on_error=False
     failing_client = MagicMock()
     failing_client.models.generate_content.side_effect = RuntimeError("Network down")
+    captured_errors: List[str] = []
     empty_results = classify_batch(
         [(102, "Explain recursion.")],
         client=failing_client,
         max_retries=2,
         base_delay=0.5,
         sleep_fn=lambda _: None,
+        errors=captured_errors,
     )
     assert empty_results == []
+    assert len(captured_errors) == 1
+    assert "Network down" in captured_errors[0]
+
+    # Non-retryable 403 CONSUMER_SUSPENDED should fail fast (1 call, 0 retries) and surface clear error
+    suspended_client = MagicMock()
+    suspended_client.models.generate_content.side_effect = RuntimeError(
+        "403 PERMISSION_DENIED: Consumer 'projects/123' has been suspended (CONSUMER_SUSPENDED)"
+    )
+    suspended_errors: List[str] = []
+    suspended_res = classify_batch(
+        [(201, "Q1"), (202, "Q2"), (203, "Q3")],
+        batch_size=1,
+        client=suspended_client,
+        max_retries=3,
+        sleep_fn=lambda _: None,
+        errors=suspended_errors,
+    )
+    assert suspended_res == []
+    assert suspended_client.models.generate_content.call_count == 1  # Fail-fast & abort remaining batches
+    assert len(suspended_errors) == 1
+    assert "CONSUMER_SUSPENDED" in suspended_errors[0]
 
 
 def test_llm_classify_batch_enforces_allowed_topics() -> None:

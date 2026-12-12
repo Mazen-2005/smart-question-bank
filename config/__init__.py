@@ -11,11 +11,13 @@ from config.settings import (
     LOCAL_CLASSIFIER_PATH,
     PROJECT_ROOT,
     SIMILARITY_THRESHOLD,
+    get_gemini_api_key,
 )
 
 __all__ = [
     "PROJECT_ROOT",
     "GEMINI_API_KEY",
+    "get_gemini_api_key",
     "GEMINI_MODEL",
     "EMBEDDING_MODEL",
     "SIMILARITY_THRESHOLD",

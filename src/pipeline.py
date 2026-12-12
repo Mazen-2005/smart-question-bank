@@ -14,7 +14,10 @@ from src.clustering import detect_weakly_covered_topics, run_topic_clustering
 from src.data_processing import IngestionSummary, ingest_dataframe, ingest_file
 from src.database import (
     Question,
+    compute_text_hash,
+    create_question,
     get_all_questions,
+    get_question_by_hash,
     get_session,
     get_similarity_pairs,
     init_db,
@@ -39,8 +42,10 @@ class PipelineResult:
     classified_locally: int = 0
     classified_via_llm: int = 0
     propagated_to_similar: int = 0
+    topics_discovered: int = 0
     clustering: Dict[str, Any] = field(default_factory=dict)
     weak_topics: List[Dict[str, Any]] = field(default_factory=list)
+    llm_errors: List[str] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -50,12 +55,14 @@ class PipelineResult:
             "classified_locally": self.classified_locally,
             "classified_via_llm": self.classified_via_llm,
             "propagated_to_similar": self.propagated_to_similar,
+            "topics_discovered": self.topics_discovered,
             "clustering": {
                 "optimal_k": self.clustering.get("optimal_k", 0),
                 "silhouette_score": self.clustering.get("silhouette_score"),
                 "cluster_sizes": self.clustering.get("cluster_sizes", {}),
             },
             "weak_topics": list(self.weak_topics),
+            "llm_errors": list(self.llm_errors),
         }
 
 
@@ -206,13 +213,16 @@ class QuestionBankPipeline:
         )
         locally_classified_ids: set[int] = set()
 
+        def _is_blank(val: Optional[str]) -> bool:
+            return val is None or str(val).strip() == ""
+
         # 4a. Attempt local difficulty prediction if classifier is trained or loadable
         if self.difficulty_classifier.is_trained or self.difficulty_classifier.load():
             need_difficulty = [
                 q
                 for q in active_questions
                 if not q.is_verified
-                and not q.difficulty
+                and _is_blank(q.difficulty)
                 and q.id not in secondary_to_primary
             ]
             if need_difficulty:
@@ -242,26 +252,31 @@ class QuestionBankPipeline:
                 for q in active_questions
                 if not q.is_verified
                 and q.id not in secondary_to_primary
-                and (not q.topic or not q.difficulty or not q.bloom_level)
+                and (
+                    _is_blank(q.topic)
+                    or _is_blank(q.difficulty)
+                    or _is_blank(q.bloom_level)
+                )
             ]
             if to_classify_llm:
                 llm_results = classify_batch(
                     to_classify_llm,
                     allowed_topics=allowed_topics,
                     client=self.gemini_client,
+                    errors=result.llm_errors,
                 )
                 with get_session(self.database_url) as session:
                     for item in llm_results:
                         db_q = session.get(Question, item.question_id)
                         if db_q is None or db_q.is_verified:
                             continue
-                        if not db_q.topic:
+                        if _is_blank(db_q.topic):
                             db_q.topic = item.topic
-                        if not db_q.difficulty:
+                        if _is_blank(db_q.difficulty):
                             db_q.difficulty = item.difficulty.value
-                        if not db_q.bloom_level:
+                        if _is_blank(db_q.bloom_level):
                             db_q.bloom_level = item.bloom_level.value
-                        if not db_q.question_type:
+                        if _is_blank(db_q.question_type):
                             db_q.question_type = item.question_type.value
                 result.classified_via_llm = len(llm_results)
 
@@ -275,16 +290,16 @@ class QuestionBankPipeline:
                     if sec_q is None or prim_q is None or sec_q.is_verified:
                         continue
                     changed = False
-                    if not sec_q.topic and prim_q.topic:
+                    if _is_blank(sec_q.topic) and not _is_blank(prim_q.topic):
                         sec_q.topic = prim_q.topic
                         changed = True
-                    if not sec_q.difficulty and prim_q.difficulty:
+                    if _is_blank(sec_q.difficulty) and not _is_blank(prim_q.difficulty):
                         sec_q.difficulty = prim_q.difficulty
                         changed = True
-                    if not sec_q.bloom_level and prim_q.bloom_level:
+                    if _is_blank(sec_q.bloom_level) and not _is_blank(prim_q.bloom_level):
                         sec_q.bloom_level = prim_q.bloom_level
                         changed = True
-                    if not sec_q.question_type and prim_q.question_type:
+                    if _is_blank(sec_q.question_type) and not _is_blank(prim_q.question_type):
                         sec_q.question_type = prim_q.question_type
                         changed = True
                     if changed:
@@ -305,6 +320,48 @@ class QuestionBankPipeline:
             )
             final_questions = get_all_questions(session, include_duplicates=False)
 
+        result.topics_discovered = len(
+            {q.topic.strip() for q in final_questions if not _is_blank(q.topic)}
+        )
         result.weak_topics = detect_weakly_covered_topics(final_questions)
         self._notify(progress_callback, "Pipeline complete", 1.0)
         return result
+
+
+def insert_generated_questions(
+    draft_questions: Sequence[Dict[str, Any]],
+    *,
+    database_url: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Persist instructor-approved AI-drafted gap questions with SHA-256 deduplication."""
+    init_db(database_url)
+    added_ids: List[int] = []
+    skipped_duplicates = 0
+
+    with get_session(database_url) as session:
+        for item in draft_questions:
+            raw_text = " ".join(str(item.get("question_text") or "").strip().split())
+            if not raw_text:
+                continue
+            text_hash = compute_text_hash(raw_text)
+            if get_question_by_hash(session, text_hash) is not None:
+                skipped_duplicates += 1
+                continue
+            created = create_question(
+                session,
+                raw_text,
+                question_type=item.get("question_type"),
+                answer_key=item.get("answer_key"),
+                topic=item.get("topic"),
+                difficulty=item.get("difficulty"),
+                bloom_level=item.get("bloom_level"),
+                usage_count=0,
+                is_verified=True,
+            )
+            added_ids.append(created.id)
+
+    return {
+        "added_count": len(added_ids),
+        "skipped_duplicates": skipped_duplicates,
+        "added_ids": added_ids,
+    }

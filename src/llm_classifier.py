@@ -10,7 +10,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Type, U
 
 from pydantic import BaseModel, Field, create_model
 
-from config.settings import BATCH_SIZE, GEMINI_API_KEY, GEMINI_MODEL
+from config.settings import BATCH_SIZE, GEMINI_MODEL, get_gemini_api_key
 from src.schemas import (
     BatchAnalysisResponse,
     BloomLevel,
@@ -47,12 +47,18 @@ def _is_valid_api_key(api_key: Optional[str]) -> bool:
     return bool(cleaned) and cleaned.lower() != "your_gemini_api_key_here"
 
 
+def is_gemini_configured(api_key: Optional[str] = None) -> bool:
+    """Return True if a usable GEMINI_API_KEY is configured."""
+    key = api_key if api_key is not None else get_gemini_api_key()
+    return _is_valid_api_key(key)
+
+
 def get_genai_client(api_key: Optional[str] = None) -> Any:
     """Instantiate the official `google-genai` client using the configured API key."""
-    key = api_key if api_key is not None else GEMINI_API_KEY
+    key = api_key if api_key is not None else get_gemini_api_key()
     if not _is_valid_api_key(key):
         raise RuntimeError(
-            "GEMINI_API_KEY is not configured. Set a valid key in your .env file."
+            "GEMINI_API_KEY is not configured. Set a valid Google AI Studio key in your .env file."
         )
     from google import genai
 
@@ -164,6 +170,44 @@ def _build_classification_prompt(
     return "\n".join(lines)
 
 
+_NON_RETRYABLE_ERROR_MARKERS = (
+    "401",
+    "403",
+    "PERMISSION_DENIED",
+    "UNAUTHENTICATED",
+    "API_KEY_INVALID",
+    "CONSUMER_SUSPENDED",
+    "SERVICE_DISABLED",
+)
+
+
+def _is_non_retryable_error(exc: Exception) -> bool:
+    """Return True for permanent auth/permission/project-suspension errors."""
+    msg = str(exc).upper()
+    return any(marker in msg for marker in _NON_RETRYABLE_ERROR_MARKERS)
+
+
+def _format_api_error(exc: Exception) -> str:
+    """Produce a concise, actionable error message for UI surfacing."""
+    raw = str(exc)
+    upper = raw.upper()
+    if "CONSUMER_SUSPENDED" in upper:
+        return (
+            "Gemini API rejected the key (403 CONSUMER_SUSPENDED): the associated Google Cloud "
+            "project is suspended. Generate a new Google AI Studio key (AIza...) at "
+            "https://aistudio.google.com/apikey and update GEMINI_API_KEY in .env."
+        )
+    if "API_KEY_INVALID" in upper or "UNAUTHENTICATED" in upper or "401" in upper:
+        return (
+            "Gemini API authentication failed (invalid API key). Verify GEMINI_API_KEY in .env."
+        )
+    if "PERMISSION_DENIED" in upper or "403" in upper:
+        return f"Gemini API permission denied (403): {raw[:240]}"
+    if "429" in upper or "RESOURCE_EXHAUSTED" in upper:
+        return f"Gemini API rate limit / quota exceeded (429): {raw[:240]}"
+    return f"{type(exc).__name__}: {raw[:300]}"
+
+
 def _call_with_retry(
     fn: Callable[[], Any],
     *,
@@ -179,6 +223,9 @@ def _call_with_retry(
             return fn()
         except Exception as exc:  # noqa: BLE001
             last_exc = exc
+            if _is_non_retryable_error(exc):
+                logger.error("Non-retryable Gemini API error: %s", exc)
+                raise
             if attempt < attempts - 1:
                 delay = base_delay * (2**attempt)
                 logger.warning(
@@ -243,6 +290,7 @@ def classify_batch(
     base_delay: float = 1.0,
     sleep_fn: Callable[[float], None] = time.sleep,
     raise_on_error: bool = False,
+    errors: Optional[List[str]] = None,
 ) -> List[QuestionAnalysisItem]:
     """Classify questions in batches via Gemini Flash Structured JSON Output.
 
@@ -257,6 +305,7 @@ def classify_batch(
         base_delay: Initial backoff delay in seconds (doubles on each retry).
         sleep_fn: Injectable sleep function for offline unit testing.
         raise_on_error: If False (default), logs errors and returns partial results gracefully.
+        errors: Optional list populated with human-readable error strings if any batch fails.
 
     Returns:
         List of validated `QuestionAnalysisItem` objects.
@@ -271,7 +320,10 @@ def classify_batch(
     try:
         genai_client = client if client is not None else get_genai_client(api_key=api_key)
     except Exception as exc:  # noqa: BLE001
-        logger.warning("Gemini client unavailable: %s", exc)
+        msg = _format_api_error(exc)
+        logger.warning("Gemini client unavailable: %s", msg)
+        if errors is not None:
+            errors.append(msg)
         if raise_on_error:
             raise
         return []
@@ -307,15 +359,20 @@ def classify_batch(
             )
             all_results.extend(chunk_results)
         except Exception as exc:  # noqa: BLE001
+            msg = _format_api_error(exc)
             logger.error(
-                "Failed to classify batch [%d:%d] after %d attempts: %s",
+                "Failed to classify batch [%d:%d]: %s",
                 start,
                 start + len(chunk),
-                max_retries,
-                exc,
+                msg,
             )
+            if errors is not None:
+                errors.append(f"Batch [{start + 1}-{start + len(chunk)}]: {msg}")
             if raise_on_error:
                 raise
+            # Abort remaining batches immediately on auth/permission failures
+            if _is_non_retryable_error(exc):
+                break
 
     return all_results
 

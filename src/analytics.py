@@ -16,6 +16,7 @@ from src.database import (
     Exam,
     Question,
     SimilarityPair,
+    get_all_exams,
     get_all_questions,
     get_session,
     init_db,
@@ -388,3 +389,24 @@ def update_verified_questions(
                 if update_question(db, q_id, **fields) is not None:
                     updated_count += 1
     return updated_count
+
+
+def get_approved_exams_summary(
+    session: Optional[Session] = None,
+    *,
+    database_url: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Return a chronological summary list of approved exams for UI display."""
+    with _session_scope(session, database_url) as db:
+        exams = get_all_exams(db)
+        return [
+            {
+                "id": exam.id,
+                "title": exam.title,
+                "total_questions": int(exam.total_questions),
+                "created_at": exam.created_at.strftime("%Y-%m-%d %H:%M UTC")
+                if exam.created_at
+                else "",
+            }
+            for exam in exams
+        ]

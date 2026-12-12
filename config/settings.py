@@ -13,6 +13,14 @@ load_dotenv(dotenv_path=PROJECT_ROOT / ".env")
 # Secrets
 GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
 
+
+def get_gemini_api_key() -> str:
+    """Reload .env (override=True) and return the latest GEMINI_API_KEY."""
+    env_file = PROJECT_ROOT / ".env"
+    if env_file.exists():
+        load_dotenv(dotenv_path=env_file, override=True)
+    return os.getenv("GEMINI_API_KEY", "")
+
 # Model Names
 GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 EMBEDDING_MODEL: str = os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")

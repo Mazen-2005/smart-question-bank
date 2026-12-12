@@ -518,3 +518,55 @@ def test_analytics_and_exporters(temp_db_url: str, tmp_path: Path) -> None:
     assert isinstance(pdf_key, bytes) and pdf_key.startswith(b"%PDF-")
     assert (tmp_path / "student.pdf").exists()
     assert (tmp_path / "key.pdf").exists()
+
+
+def test_ui_support_helpers(temp_db_url: str) -> None:
+    """Verify UI-facing helpers added in src/ work cleanly without SQL inside app/."""
+    from src.analytics import get_approved_exams_summary
+    from src.exam_generator import question_to_dict
+    from src.llm_classifier import is_gemini_configured
+    from src.pipeline import insert_generated_questions
+
+    assert is_gemini_configured("") is False
+    assert is_gemini_configured("your_gemini_api_key_here") is False
+    assert is_gemini_configured("AIza-fake-test-key") is True
+
+    drafts = [
+        {
+            "question_text": "What is TLS certificate pinning?",
+            "question_type": "Short Answer",
+            "difficulty": "Medium",
+            "bloom_level": "Understand",
+            "topic": "Cybersecurity",
+            "answer_key": "Associating a host with its expected X.509 certificate or public key.",
+        },
+        {
+            "question_text": "  what is tls certificate pinning?  ",
+            "question_type": "Short Answer",
+            "difficulty": "Medium",
+            "bloom_level": "Understand",
+            "topic": "Cybersecurity",
+            "answer_key": "Duplicate draft.",
+        },
+    ]
+    res = insert_generated_questions(drafts, database_url=temp_db_url)
+    assert res["added_count"] == 1
+    assert res["skipped_duplicates"] == 1
+
+    with get_session(temp_db_url) as session:
+        q = session.get(Question, res["added_ids"][0])
+        assert q is not None
+        as_dict = question_to_dict(q)
+        assert as_dict["topic"] == "Cybersecurity"
+        assert as_dict["is_verified"] is True
+
+    generator = SmartExamGenerator(database_url=temp_db_url)
+    generator.approve_exam(
+        title="Security Quiz",
+        question_ids=res["added_ids"],
+        constraints={"total_questions": 1},
+    )
+    history = get_approved_exams_summary(database_url=temp_db_url)
+    assert len(history) == 1
+    assert history[0]["title"] == "Security Quiz"
+
