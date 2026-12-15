@@ -453,6 +453,88 @@ def generate_bank_insights(
     return _build_offline_insights_fallback(analytics_summary, weak_topics)
 
 
+def _build_offline_gap_questions_fallback(
+    topic: str,
+    count: int,
+    difficulty: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Draft Bloom-stratified candidate questions offline when Gemini API is unavailable."""
+    clean_topic = topic.strip() or "Core Curriculum Topic"
+    templates = [
+        {
+            "question_text": (
+                f"Define the core principles of {clean_topic} and state one primary "
+                f"assumption or prerequisite required for applying it."
+            ),
+            "question_type": QuestionType.SHORT_ANSWER.value,
+            "difficulty": difficulty or DifficultyLevel.EASY.value,
+            "bloom_level": BloomLevel.REMEMBER.value,
+            "topic": clean_topic,
+            "answer_key": (
+                f"Identifies the foundational definition of {clean_topic}, its key terminology, "
+                f"and one required operating assumption."
+            ),
+        },
+        {
+            "question_text": (
+                f"Compare two standard approaches within {clean_topic}, highlighting "
+                f"their computational complexity and practical trade-offs."
+            ),
+            "question_type": QuestionType.SHORT_ANSWER.value,
+            "difficulty": difficulty or DifficultyLevel.MEDIUM.value,
+            "bloom_level": BloomLevel.UNDERSTAND.value,
+            "topic": clean_topic,
+            "answer_key": (
+                f"Contrasts two established methods in {clean_topic} across accuracy, "
+                f"scalability, and resource trade-offs."
+            ),
+        },
+        {
+            "question_text": (
+                f"Design an end-to-end production workflow incorporating {clean_topic}, "
+                f"and evaluate how to diagnose and mitigate its main failure modes."
+            ),
+            "question_type": QuestionType.ESSAY.value,
+            "difficulty": difficulty or DifficultyLevel.HARD.value,
+            "bloom_level": BloomLevel.CREATE.value,
+            "topic": clean_topic,
+            "answer_key": (
+                f"Presents a modular architecture applying {clean_topic}, specifies validation "
+                f"metrics, and details concrete safeguards against edge-case failures."
+            ),
+        },
+        {
+            "question_text": (
+                f"Analyze a scenario where a standard {clean_topic} implementation underperforms "
+                f"on real-world data, and identify two diagnostic checks to isolate the root cause."
+            ),
+            "question_type": QuestionType.SHORT_ANSWER.value,
+            "difficulty": difficulty or DifficultyLevel.MEDIUM.value,
+            "bloom_level": BloomLevel.ANALYZE.value,
+            "topic": clean_topic,
+            "answer_key": (
+                f"Pinpoints data/distribution mismatch or hyperparameter misconfiguration in "
+                f"{clean_topic} and proposes two targeted diagnostic checks."
+            ),
+        },
+        {
+            "question_text": (
+                f"Evaluate the suitability of {clean_topic} under strict latency and memory "
+                f"constraints, and justify when a simpler baseline is preferable."
+            ),
+            "question_type": QuestionType.ESSAY.value,
+            "difficulty": difficulty or DifficultyLevel.HARD.value,
+            "bloom_level": BloomLevel.EVALUATE.value,
+            "topic": clean_topic,
+            "answer_key": (
+                f"Weighs predictive/analytical gains of {clean_topic} against latency, memory, "
+                f"and maintainability costs, defining clear decision criteria."
+            ),
+        },
+    ]
+    return templates[: max(1, min(len(templates), int(count)))]
+
+
 def generate_gap_questions(
     topic: str,
     count: int = 3,
@@ -465,6 +547,7 @@ def generate_gap_questions(
     max_retries: int = 3,
     base_delay: float = 1.0,
     sleep_fn: Callable[[float], None] = time.sleep,
+    allow_offline_fallback: bool = True,
 ) -> List[Dict[str, Any]]:
     """Draft new candidate questions targeting a weakly covered topic (FR-09)."""
     num_questions = max(1, min(10, int(count)))
@@ -473,8 +556,12 @@ def generate_gap_questions(
     try:
         genai_client = client if client is not None else get_genai_client(api_key=api_key)
     except Exception as exc:  # noqa: BLE001
-        logger.warning("Cannot generate gap questions without Gemini client: %s", exc)
-        return []
+        logger.warning("Using offline gap-question fallback: %s", exc)
+        return (
+            _build_offline_gap_questions_fallback(topic, num_questions, difficulty)
+            if allow_offline_fallback
+            else []
+        )
 
     from google.genai import types
 
@@ -527,4 +614,8 @@ def generate_gap_questions(
         )
     except Exception as exc:  # noqa: BLE001
         logger.error("Failed to generate gap questions for topic %r: %s", topic, exc)
-        return []
+        return (
+            _build_offline_gap_questions_fallback(topic, num_questions, difficulty)
+            if allow_offline_fallback
+            else []
+        )

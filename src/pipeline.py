@@ -22,7 +22,10 @@ from src.database import (
     get_similarity_pairs,
     init_db,
 )
-from src.difficulty_classifier import LocalDifficultyClassifier
+from src.difficulty_classifier import (
+    LocalDifficultyClassifier,
+    OfflineFallbackClassifier,
+)
 from src.embeddings import EmbeddingManager
 from src.llm_classifier import classify_batch
 from src.similarity import detect_and_store_duplicates
@@ -41,6 +44,7 @@ class PipelineResult:
     similarity_pairs_flagged: int = 0
     classified_locally: int = 0
     classified_via_llm: int = 0
+    classified_via_fallback: int = 0
     propagated_to_similar: int = 0
     topics_discovered: int = 0
     clustering: Dict[str, Any] = field(default_factory=dict)
@@ -54,6 +58,7 @@ class PipelineResult:
             "similarity_pairs_flagged": self.similarity_pairs_flagged,
             "classified_locally": self.classified_locally,
             "classified_via_llm": self.classified_via_llm,
+            "classified_via_fallback": self.classified_via_fallback,
             "propagated_to_similar": self.propagated_to_similar,
             "topics_discovered": self.topics_discovered,
             "clustering": {
@@ -92,6 +97,7 @@ class QuestionBankPipeline:
         self.difficulty_classifier = difficulty_classifier or LocalDifficultyClassifier(
             model_path=classifier_model_path
         )
+        self.offline_fallback = OfflineFallbackClassifier()
         self.gemini_client = gemini_client
 
     @staticmethod
@@ -108,6 +114,7 @@ class QuestionBankPipeline:
         filename: Optional[str] = None,
         allowed_topics: Optional[Sequence[str]] = None,
         use_llm: bool = True,
+        enable_offline_fallback: bool = True,
         progress_callback: Optional[ProgressCallback] = None,
     ) -> PipelineResult:
         """Execute Stages 1-5 starting from an uploaded CSV/Excel file or DataFrame."""
@@ -130,6 +137,7 @@ class QuestionBankPipeline:
             ingestion_summary=ingestion_summary,
             allowed_topics=allowed_topics,
             use_llm=use_llm,
+            enable_offline_fallback=enable_offline_fallback,
             progress_callback=progress_callback,
         )
 
@@ -138,6 +146,7 @@ class QuestionBankPipeline:
         *,
         allowed_topics: Optional[Sequence[str]] = None,
         use_llm: bool = True,
+        enable_offline_fallback: bool = True,
         progress_callback: Optional[ProgressCallback] = None,
     ) -> PipelineResult:
         """Execute Stages 2-5 on questions already persisted in the database."""
@@ -146,6 +155,7 @@ class QuestionBankPipeline:
             ingestion_summary=IngestionSummary(),
             allowed_topics=allowed_topics,
             use_llm=use_llm,
+            enable_offline_fallback=enable_offline_fallback,
             progress_callback=progress_callback,
         )
 
@@ -155,6 +165,7 @@ class QuestionBankPipeline:
         ingestion_summary: IngestionSummary,
         allowed_topics: Optional[Sequence[str]],
         use_llm: bool,
+        enable_offline_fallback: bool = True,
         progress_callback: Optional[ProgressCallback],
     ) -> PipelineResult:
         result = PipelineResult(ingestion=ingestion_summary)
@@ -280,7 +291,46 @@ class QuestionBankPipeline:
                             db_q.question_type = item.question_type.value
                 result.classified_via_llm = len(llm_results)
 
-        # 4c. Propagate canonical question metadata to pending semantic twins (0 extra API tokens)
+        # 4c. Offline Bloom's Taxonomy Fallback (ensures 100% categorization offline or on API outage)
+        if enable_offline_fallback:
+            with get_session(self.database_url) as session:
+                active_questions = get_all_questions(session, include_duplicates=False)
+
+            to_classify_fallback = [
+                q
+                for q in active_questions
+                if not q.is_verified
+                and q.id not in secondary_to_primary
+                and (
+                    _is_blank(q.topic)
+                    or _is_blank(q.difficulty)
+                    or _is_blank(q.bloom_level)
+                    or _is_blank(q.question_type)
+                )
+            ]
+            if to_classify_fallback:
+                fallback_items = self.offline_fallback.classify_questions(
+                    to_classify_fallback,
+                    allowed_topics=allowed_topics,
+                    emb_by_id=emb_by_id,
+                    embedding_manager=self.embedding_manager,
+                )
+                with get_session(self.database_url) as session:
+                    for item in fallback_items:
+                        db_q = session.get(Question, item.question_id)
+                        if db_q is None or db_q.is_verified:
+                            continue
+                        if _is_blank(db_q.topic):
+                            db_q.topic = item.topic
+                        if _is_blank(db_q.difficulty):
+                            db_q.difficulty = item.difficulty.value
+                        if _is_blank(db_q.bloom_level):
+                            db_q.bloom_level = item.bloom_level.value
+                        if _is_blank(db_q.question_type):
+                            db_q.question_type = item.question_type.value
+                result.classified_via_fallback = len(fallback_items)
+
+        # 4d. Propagate canonical question metadata to pending semantic twins (0 extra API tokens)
         if secondary_to_primary:
             propagated = 0
             with get_session(self.database_url) as session:

@@ -30,7 +30,7 @@ Semantic deduplication runs *before* LLM classification to eliminate redundant A
 [3. Similarity Engine (Pairwise Cosine Similarity & Deduplication)]
                         │ (Unique Non-Duplicate Questions Only)
                         ▼
-[4. Hybrid Classification (Local Scikit-learn ML >= 0.75 -> Gemini Flash Batched JSON)]
+[4. Hybrid Classification (Local Scikit-learn ML >= 0.75 -> Gemini Flash Batched JSON -> Offline Bloom Fallback)]
                         │
                         ▼
 [5. Clustering Engine (Dynamic PCA + K-Means -> Silhouette K & Topic Gaps)]
@@ -67,7 +67,8 @@ Semantic deduplication runs *before* LLM classification to eliminate redundant A
 
 - **Cache-Aware Ingestion & Hashing:** Uploads `.csv` / `.xlsx` banks, normalizes whitespace, filters exact duplicates via deterministic SHA-256 hashes, and skips already-cached DB rows.
 - **Semantic Duplicate Detection & Side-by-Side Review:** Detects paraphrased duplicates using `all-MiniLM-L6-v2` cosine similarity with a dynamic threshold slider, bank re-scan button, and one-click **Keep A / Keep B / Ignore** resolution.
-- **Hybrid Teacher–Student Classification:** Combines local `LogisticRegression` (embeddings + `spaCy` Bloom verb features, routing locally when max probability $\ge 0.75$) with batched Gemini Flash Structured JSON Output (supporting optional syllabus topic Enum constraints).
+- **Hybrid Teacher–Student + Offline Bloom Fallback Classification:** Combines local `LogisticRegression` (embeddings + `spaCy` Bloom verb features, routing locally when max probability $\ge 0.75$), batched Gemini Flash Structured JSON Output (supporting syllabus Enum constraints), and a deterministic **Offline Bloom's Taxonomy Fallback Classifier** (`OfflineFallbackClassifier`) so the pipeline categorizes 100% of questions even without internet or an active API key.
+- **Built-in 2,040-Question AI & Data Science Library:** Ships with 7 categorized university question banks (`data/raw/question_banks/`) spanning **Machine Learning (300)**, **Deep Learning (300)**, **Data Analysis (285)**, **Data Mining (285)**, **NLP (290)**, **Computer Vision (285)**, and **Generative AI (295)** across 42 syllabus subtopics (plus the 70-question uncategorized CS/Python demo bank).
 - **Topic Clustering & Gap Detection:** Runs dynamic PCA + K-Means guided by Silhouette Score and flags weakly covered syllabus topics (`< 10%` bank share or `> 1.0 SD` below mean count).
 - **PuLP ILP Smart Exam Generator:**
   - Converts difficulty ratios to exact integer targets using the **Largest Remainder Method**.
@@ -93,7 +94,16 @@ Smart Question Bank Analysis Application/
 ├── config/
 │   └── settings.py                     # Centralized .env settings (models, thresholds, DB URL)
 ├── data/
-│   ├── raw/sample_questions.csv        # 70-question CS/Python benchmark bank (10 paraphrases, 1 weak topic)
+│   ├── raw/
+│   │   ├── sample_questions.csv        # 70-question CS/Python uncategorized demo bank
+│   │   └── question_banks/             # 7 categorized AI & Data Science banks (2,040 Qs total)
+│   │       ├── machine_learning_bank.csv   # 300 Qs (6 subtopics)
+│   │       ├── deep_learning_bank.csv      # 300 Qs (6 subtopics)
+│   │       ├── data_analysis_bank.csv      # 285 Qs (6 subtopics)
+│   │       ├── data_mining_bank.csv        # 285 Qs (6 subtopics)
+│   │       ├── nlp_bank.csv                # 290 Qs (6 subtopics)
+│   │       ├── computer_vision_bank.csv    # 285 Qs (6 subtopics)
+│   │       └── genai_bank.csv              # 295 Qs (6 subtopics)
 │   └── processed/                      # SQLite database (gitignored)
 ├── models/                             # Cached .npz embeddings & .joblib local classifier (gitignored)
 ├── notebooks/

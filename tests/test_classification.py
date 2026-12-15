@@ -527,3 +527,119 @@ def test_pipeline_end_to_end_on_sample_questions(
     offline_result = pipeline.run_on_existing(use_llm=False)
     assert mock_client.models.generate_content.call_count == prev_calls
     assert offline_result.total_active_questions == 70
+
+
+def test_offline_fallback_classifier_and_api_outage_recovery(
+    tmp_path: Path, temp_db_url: str
+) -> None:
+    """Offline Bloom's Taxonomy Fallback categorizes 100% of questions when offline or when Gemini fails."""
+    from src.difficulty_classifier import OfflineFallbackClassifier
+
+    # 1. Simulate presentation-day API failure (403 CONSUMER_SUSPENDED) with use_llm=True
+    broken_client = MagicMock()
+    broken_client.models.generate_content.side_effect = RuntimeError(
+        "403 PERMISSION_DENIED: Consumer 'projects/123' has been suspended (CONSUMER_SUSPENDED)"
+    )
+
+    pipeline = QuestionBankPipeline(
+        database_url=temp_db_url,
+        cache_path=tmp_path / "fallback_emb.npz",
+        classifier_model_path=tmp_path / "fallback_clf.joblib",
+        gemini_client=broken_client,
+    )
+    res = pipeline.run(SAMPLE_CSV, use_llm=True)
+
+    assert res.classified_via_llm == 0
+    assert len(res.llm_errors) == 1
+    assert res.classified_via_fallback == 64
+    assert res.propagated_to_similar == 6
+    assert res.topics_discovered == 7
+    assert any(w["topic"] == "Cybersecurity & Cryptography" for w in res.weak_topics)
+
+    with get_session(temp_db_url) as session:
+        all_qs = get_all_questions(session)
+        assert len(all_qs) == 70
+        for q in all_qs:
+            assert q.topic and q.topic.strip()
+            assert q.difficulty in {"Easy", "Medium", "Hard"}
+            assert q.bloom_level in {b.value for b in BloomLevel}
+            assert q.question_type in {qt.value for qt in QuestionType}
+            assert q.cluster_id is not None
+
+    # 2. Verify allowed_topics constraint & AI/DS domain detection in OfflineFallbackClassifier
+    fb = OfflineFallbackClassifier()
+    ai_items = fb.classify_questions(
+        [
+            (1, "Design a Retrieval-Augmented Generation (RAG) pipeline with LoRA fine-tuning."),
+            (2, "True or False: Non-Maximum Suppression removes overlapping YOLO bounding boxes."),
+            (3, "Explain how Apriori prunes infrequent candidate itemsets."),
+        ]
+    )
+    assert ai_items[0].topic == "Generative AI"
+    assert ai_items[0].bloom_level == BloomLevel.CREATE
+    assert ai_items[0].difficulty == DifficultyLevel.HARD
+    assert ai_items[1].topic == "Computer Vision"
+    assert ai_items[1].question_type == QuestionType.TRUE_FALSE
+    assert ai_items[2].topic == "Data Mining"
+
+    constrained = fb.classify_questions(
+        [(10, "Compare Ridge and Lasso penalties.")],
+        allowed_topics=["Supervised Regression", "Deep Neural Nets"],
+    )
+    assert constrained[0].topic in {"Supervised Regression", "Deep Neural Nets"}
+
+    # 3. Verify offline gap-question drafting fallback when API fails
+    offline_drafts = generate_gap_questions(
+        "Generative AI",
+        count=3,
+        client=broken_client,
+        max_retries=1,
+        sleep_fn=lambda _: None,
+    )
+    assert len(offline_drafts) == 3
+    assert all(d["topic"] == "Generative AI" for d in offline_drafts)
+
+
+def test_builtin_2000_question_banks_catalog_and_schema(temp_db_url: str) -> None:
+    """Verify all 7 categorized AI/DS banks (~2,040 Qs) exist, conform to schemas, and ingest cleanly."""
+    from src.data_processing import (
+        ingest_dataframe,
+        list_builtin_question_banks,
+        load_builtin_question_banks,
+    )
+    from src.database import clear_database, compute_text_hash
+
+    catalog = list_builtin_question_banks()
+    ai_banks = [b for b in catalog if b["key"] != "cs_python_sample"]
+    assert len(ai_banks) == 7
+    assert all(b["exists"] for b in ai_banks)
+
+    expected_domains = {
+        "Machine Learning",
+        "Deep Learning",
+        "Data Analysis",
+        "Data Mining",
+        "Natural Language Processing",
+        "Computer Vision",
+        "Generative AI",
+    }
+    assert {b["domain"] for b in ai_banks} == expected_domains
+
+    combined_df = load_builtin_question_banks([b["key"] for b in ai_banks])
+    assert len(combined_df) >= 2000
+    assert combined_df[["question_text", "question_type", "topic", "difficulty", "bloom_level", "answer_key"]].isna().sum().sum() == 0
+    assert set(combined_df["difficulty"].unique()) == {"Easy", "Medium", "Hard"}
+    assert set(combined_df["question_type"].unique()).issubset({qt.value for qt in QuestionType})
+    assert set(combined_df["bloom_level"].unique()).issubset({bl.value for bl in BloomLevel})
+    assert combined_df["question_text"].map(compute_text_hash).nunique() == len(combined_df)
+
+    # Verify clean ingestion of a subset + clear_database reset
+    sample_slice = combined_df.head(50)
+    summary = ingest_dataframe(sample_slice, database_url=temp_db_url)
+    assert summary.newly_added == 50
+
+    cleared = clear_database(database_url=temp_db_url)
+    assert cleared["questions_deleted"] == 50
+    with get_session(temp_db_url) as session:
+        assert len(get_all_questions(session)) == 0
+

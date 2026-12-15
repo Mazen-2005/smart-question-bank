@@ -79,6 +79,10 @@ if "pending_suggestion" in st.session_state:
             qt.value: int(sug["question_types"].get(qt.value, 0))
             for qt in QuestionType
         }
+        for qt in QuestionType:
+            st.session_state[f"qt_input_{qt.value}"] = int(
+                sug["question_types"].get(qt.value, 0)
+            )
     else:
         st.session_state["exam_use_types"] = False
 
@@ -106,9 +110,9 @@ with col_left:
 
     st.markdown("**Difficulty Ratios (must sum to 100%)**")
     d1, d2, d3 = st.columns(3)
-    easy_pct = d1.slider("Easy (%)", 0, 100, step=5, key="exam_easy_pct")
-    med_pct = d2.slider("Medium (%)", 0, 100, step=5, key="exam_med_pct")
-    hard_pct = d3.slider("Hard (%)", 0, 100, step=5, key="exam_hard_pct")
+    easy_pct = d1.slider("Easy (%)", 0, 100, step=1, key="exam_easy_pct")
+    med_pct = d2.slider("Medium (%)", 0, 100, step=1, key="exam_med_pct")
+    hard_pct = d3.slider("Hard (%)", 0, 100, step=1, key="exam_hard_pct")
 
     ratio_sum = easy_pct + med_pct + hard_pct
     if ratio_sum != 100:

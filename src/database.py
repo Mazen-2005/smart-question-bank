@@ -20,7 +20,9 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     create_engine,
+    delete,
     event,
+    func,
     select,
 )
 from sqlalchemy.orm import (
@@ -422,3 +424,35 @@ def get_all_exams(session: Session) -> List[Exam]:
     """Return all recorded exams ordered from newest to oldest."""
     stmt = select(Exam).order_by(Exam.created_at.desc(), Exam.id.desc())
     return list(session.execute(stmt).scalars().all())
+
+
+def clear_database(database_url: Optional[str] = None) -> Dict[str, int]:
+    """Delete all exams, similarity pairs, and questions cleanly for demo resets."""
+    init_db(database_url)
+    with get_session(database_url) as session:
+        n_exam_q = int(
+            session.execute(select(func.count()).select_from(ExamQuestion)).scalar_one()
+        )
+        n_exams = int(
+            session.execute(select(func.count()).select_from(Exam)).scalar_one()
+        )
+        n_pairs = int(
+            session.execute(
+                select(func.count()).select_from(SimilarityPair)
+            ).scalar_one()
+        )
+        n_questions = int(
+            session.execute(select(func.count()).select_from(Question)).scalar_one()
+        )
+        session.execute(delete(ExamQuestion))
+        session.execute(delete(Exam))
+        session.execute(delete(SimilarityPair))
+        session.execute(delete(Question))
+        session.flush()
+
+    return {
+        "questions_deleted": n_questions,
+        "similarity_pairs_deleted": n_pairs,
+        "exams_deleted": n_exams,
+        "exam_questions_deleted": n_exam_q,
+    }

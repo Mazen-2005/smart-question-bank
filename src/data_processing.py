@@ -9,9 +9,62 @@ from typing import Any, BinaryIO, Dict, List, Optional, Set, Union
 import pandas as pd
 from sqlalchemy import select
 
+from config.settings import PROJECT_ROOT
 from src.database import Question, compute_text_hash, get_session, init_db
 
 SUPPORTED_EXTENSIONS = {".csv", ".xlsx", ".xls"}
+QUESTION_BANKS_DIR: Path = PROJECT_ROOT / "data" / "raw" / "question_banks"
+
+BUILTIN_QUESTION_BANKS: List[Dict[str, str]] = [
+    {
+        "key": "machine_learning",
+        "label": "Machine Learning (300 Qs)",
+        "domain": "Machine Learning",
+        "path": "data/raw/question_banks/machine_learning_bank.csv",
+    },
+    {
+        "key": "deep_learning",
+        "label": "Deep Learning (300 Qs)",
+        "domain": "Deep Learning",
+        "path": "data/raw/question_banks/deep_learning_bank.csv",
+    },
+    {
+        "key": "data_analysis",
+        "label": "Data Analysis (285 Qs)",
+        "domain": "Data Analysis",
+        "path": "data/raw/question_banks/data_analysis_bank.csv",
+    },
+    {
+        "key": "data_mining",
+        "label": "Data Mining (285 Qs)",
+        "domain": "Data Mining",
+        "path": "data/raw/question_banks/data_mining_bank.csv",
+    },
+    {
+        "key": "nlp",
+        "label": "Natural Language Processing — NLP (290 Qs)",
+        "domain": "Natural Language Processing",
+        "path": "data/raw/question_banks/nlp_bank.csv",
+    },
+    {
+        "key": "computer_vision",
+        "label": "Computer Vision (285 Qs)",
+        "domain": "Computer Vision",
+        "path": "data/raw/question_banks/computer_vision_bank.csv",
+    },
+    {
+        "key": "genai",
+        "label": "Generative AI — GenAI (295 Qs)",
+        "domain": "Generative AI",
+        "path": "data/raw/question_banks/genai_bank.csv",
+    },
+    {
+        "key": "cs_python_sample",
+        "label": "CS & Python Sample Bank (70 Qs — Uncategorized)",
+        "domain": "Computer Science & Python",
+        "path": "data/raw/sample_questions.csv",
+    },
+]
 
 
 @dataclass
@@ -163,6 +216,7 @@ def ingest_dataframe(
                 answer_key=_clean_optional_str(row.get("answer_key")),
                 topic=_clean_optional_str(row.get("topic")),
                 difficulty=_clean_optional_str(row.get("difficulty")),
+                bloom_level=_clean_optional_str(row.get("bloom_level")),
                 usage_count=_clean_usage_count(row.get("usage_count")),
             )
             session.add(question)
@@ -184,3 +238,56 @@ def ingest_file(
     """Read a CSV/Excel file, deduplicate via SHA-256, and persist new questions."""
     df = read_questions_file(file_source, filename=filename)
     return ingest_dataframe(df, database_url=database_url)
+
+
+def list_builtin_question_banks() -> List[Dict[str, Any]]:
+    """Return metadata and availability for all built-in question bank CSVs."""
+    catalog: List[Dict[str, Any]] = []
+    for entry in BUILTIN_QUESTION_BANKS:
+        abs_path = (PROJECT_ROOT / entry["path"]).resolve()
+        exists = abs_path.exists()
+        row_count = 0
+        if exists:
+            try:
+                with abs_path.open("r", encoding="utf-8") as fh:
+                    row_count = max(0, sum(1 for _ in fh) - 1)
+            except OSError:
+                row_count = 0
+        catalog.append(
+            {
+                **entry,
+                "abs_path": abs_path,
+                "exists": exists,
+                "row_count": row_count,
+            }
+        )
+    return catalog
+
+
+def load_builtin_question_banks(
+    bank_keys: List[str],
+    *,
+    strip_labels: bool = False,
+) -> pd.DataFrame:
+    """Load and concatenate one or more built-in question banks into a DataFrame."""
+    if not bank_keys:
+        raise ValueError("Select at least one built-in question bank to load.")
+
+    by_key = {entry["key"]: entry for entry in list_builtin_question_banks()}
+    frames: List[pd.DataFrame] = []
+    for key in bank_keys:
+        if key not in by_key:
+            raise ValueError(f"Unknown built-in question bank key: {key!r}")
+        info = by_key[key]
+        if not info["exists"]:
+            raise FileNotFoundError(
+                f"Built-in question bank file missing: {info['abs_path']}"
+            )
+        frames.append(read_questions_file(info["abs_path"]))
+
+    combined = pd.concat(frames, ignore_index=True)
+    if strip_labels:
+        for col in ("topic", "difficulty", "bloom_level"):
+            if col in combined.columns:
+                combined = combined.drop(columns=[col])
+    return combined
